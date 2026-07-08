@@ -1,21 +1,19 @@
-FROM python:3.9
+FROM python:3.9-slim
 
-WORKDIR /app/backend
+ENV PYTHONUNBUFFERED=1
 
-COPY requirements.txt /app/backend
-RUN apt-get update \
-    && apt-get upgrade -y \
-    && apt-get install -y gcc default-libmysqlclient-dev pkg-config \
-    && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
 
+# Install the pure-python MySQL client and gunicorn instantly
+RUN pip install --no-cache-dir pymysql gunicorn
 
-# Install app dependencies
-RUN pip install mysqlclient
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt /app/
 
-COPY . /app/backend
+# Remove mysqlclient from requirements if it's there, and install the rest
+RUN sed -i '/mysqlclient/d' requirements.txt && pip install --no-cache-dir -r requirements.txt
+
+COPY . /app/
 
 EXPOSE 8000
-CMD ["python3", "manage.py", "runserver", "0.0.0.0:8000"]
-#RUN python manage.py migrate
-#RUN python manage.py makemigrations
+
+CMD ["gunicorn", "notesapp.wsgi:application", "--bind", "0.0.0.0:8000"]

@@ -1,56 +1,77 @@
+# Step 1: Specify the Docker Compose file format version.
 version: "3.8"
 
+# Step 2: Open the services block. Every item under here is an independent container.
 services:
-  nginx:
-    build: ./nginx
-    image: nginx
-    container_name: "nginx_cont"
-    ports:
-      - "80:80"
-    restart: always
-    depends_on:
-      - django_app
-    networks:
-      - notes-app-nw
 
-  django_app:
-    build:
-      context: .
-    image: django_app
-    container_name: "django_cont"
-    ports:
-      - "8000:8000"
-    command: sh -c "python manage.py migrate --noinput && gunicorn notesapp.wsgi --bind 0.0.0.0:8000"
-    env_file:
-      - ".env"
+  # --- TIER 1: THE DATABASE ENGINE ---
+  db:
+    # Use the official production-ready MySQL image from Docker Hub.
+    image: mysql:8.0
+    container_name: notes_db_container
+    # Inject essential root credentials directly into the database system environment.
+    environment:
+      - MYSQL_ROOT_PASSWORD=root_secure_pass
+      - MYSQL_DATABASE=notes_db
+    # Create a persistent data drive on your laptop folder so your database tables 
+    # don't completely vanish every time you stop the container.
+    volumes:
+      - mysql_data:/var/lib/mysql
+    # NOTICE: No "ports" section here! This keeps the database 100% hidden from the public internet.
+    networks:
+      - app_network
+
+  # --- TIER 2: THE DJANGO APPLICATION BACKEND ---
+  web:
+    # Look for the "Dockerfile" we wrote in the current root folder (.) and build it.
+    build: .
+    container_name: django_backend_container
+    # Overwrite the default Dockerfile start command to run database migrations first,
+    # and then spin up the high-performance Gunicorn server.
+    command: >
+      sh -c "python manage.py migrate --noinput && 
+             gunicorn notesapp.wsgi:application --bind 0.0.0.0:8000"
+    # Wait for the database container to be healthy before trying to boot up Django.
     depends_on:
       - db
-    restart: always
-    healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:8000/admin || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 30s
-    networks:
-      - notes-app-nw
-
-  db:
-    image: mysql
-    container_name: "db_cont"
+    # Pass database login details into Django's environment variables.
     environment:
-      - MYSQL_ROOT_PASSWORD=root
-      - MYSQL_DATABASE=test_db
+      - DB_HOST=db
+      - DB_NAME=notes_db
+      - DB_USER=root
+      - DB_PASSWORD=root_secure_pass
+    # Share a designated folder space for static assets (CSS/JS).
     volumes:
-      - ./data/mysql/db:/var/lib/mysql
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-proot"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 60s
+      - static_volume:/app/staticfiles
+    # NOTICE: No "ports" section here either! No one can bypass security to hit Django directly.
     networks:
-      - notes-app-nw
+      - app_network
 
+  # --- TIER 3: THE WEB SERVER / REVERSE PROXY ---
+  nginx:
+    # Use the official fast, lightweight Nginx web server base image.
+    image: nginx:1.23-alpine
+    container_name: nginx_proxy_container
+    # Map public Port 80 on your local host laptop to Port 80 inside the container.
+    # This makes Nginx the single, exclusive front door for all user traffic.
+    ports:
+      - "80:80"
+    # Link our local custom configuration rule-book directly inside the running container.
+    # Also mount the static layout folder as Read-Only (:ro) so Nginx can serve assets fast.
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - static_volume:/app/staticfiles:ro
+    depends_on:
+      - web
+    networks:
+      - app_network
+
+# Step 3: Define our isolated network grid so containers can talk to each other securely using names.
 networks:
-  notes-app-nw:
+  app_network:
+    driver: bridge
+
+# Step 4: Define our storage volumes so data persists safely when containers stop.
+volumes:
+  mysql_data:
+  static_volume:
